@@ -1,153 +1,192 @@
-"""
-This Python3 script creates a Pythagoras tree in SVG or PNG format
+"""Create a Pythagoras tree in SVG (and optionally PNG) format.
 
-Requires numpy and matplotlib to create pngs.
+The Pythagoras tree is a plane fractal constructed from squares.
+Requires numpy, and matplotlib for the colormaps and the PNG output.
 
-Get started with : python Pythagoras_tree.py --help
+Get started with: ``python Pythagoras_tree.py --help``
 """
+
+from __future__ import annotations
+
 import argparse
+from collections.abc import Callable, Sequence
 from math import atan2, ceil, pi, sqrt
-from typing import List
+from pathlib import Path
 
-import matplotlib
-import matplotlib.pyplot as plt
+import matplotlib as mpl
 import numpy as np
-from matplotlib import cm, patches
+from matplotlib.colors import Colormap, rgb2hex
+from matplotlib.figure import Figure
+from matplotlib.patches import Rectangle
+
+__all__ = [
+    "get_list_of_colormaps",
+    "is_colormap",
+    "main",
+    "pythagor_tree_plot",
+    "pythagor_tree_write2svg",
+    "pythagoras_tree",
+]
+
+#: Colormaps suggested in the command line help. Any matplotlib colormap works.
+SUGGESTED_COLORMAPS = (
+    "autumn",
+    "bone",
+    "cool",
+    "copper",
+    "flag",
+    "gray",
+    "hot",
+    "hsv",
+    "jet",
+    "pink",
+    "prism",
+    "spring",
+    "summer",
+    "winter",
+)
+
+_SVG_PIXELS_PER_UNIT = 100
 
 
-def pythagoras_tree(ratio: float = 1.0, nb_levels: int = 12):
-    """
-    Compute Pythagoras_tree
-    The Pythagoras Tree is a plane fractal constructed from squares.
+def pythagoras_tree(ratio: float = 1.0, nb_levels: int = 12) -> np.ndarray:
+    """Compute a Pythagoras tree.
+
+    The Pythagoras tree is a plane fractal constructed from squares.
     It is named after Pythagoras because each triple of touching squares
     encloses a right triangle, in a configuration traditionally used to
     depict the Pythagorean theorem.
-    http://en.wikipedia.org/wiki/Pythagoras_tree
+    https://en.wikipedia.org/wiki/Pythagoras_tree_(fractal)
 
-          All these arguments are optional: the function can run with
-          argument.
-    Output :
-          - Matrix M: Pythagoras tree is stored in a matrix M.
-            This matrix has 5 columns.
-            Each row corresponds to the coordinate of each square of the tree
-            The two first columns give the bottom-left position of each
-            square. The third column corresponds to the orientation angle of
-            each square. The fourth column gives the size of each square. The
-            fifth column specifies the level of recursion of each square.
-            The first row corresponds to the root of the tree. It is always
-            the same
-            M[0,:] = [0 -1 0 1 1];
-            The leaf located at row i will give 2 leaves located at 2*i and
-            2*i+1.
+    Args:
+        ratio: Relative length (> 0) of one side of the right-angled
+            triangle, the other side being one. Use 1 for a symmetric tree.
+        nb_levels: Level of recursion (>= 0).
+
+    Returns:
+        An array with ``2 ** (nb_levels + 1) - 1`` rows and 5 columns.
+        Each row describes one square:
+
+        - columns 0 and 1: bottom-left position of the square,
+        - column 2: orientation angle of the square (radians),
+        - column 3: size of the square,
+        - column 4: level of recursion of the square.
+
+        The first row is the root of the tree, always ``[0, -1, 0, 1, 0]``.
+        The square at row ``i`` has its two children at rows ``2 * i + 1``
+        and ``2 * i + 2``.
     """
-    # pylint: disable=too-many-locals
-    # Check inputs
     if ratio <= 0:
-        raise Exception("Length of ratio has to be greater than zero")
+        raise ValueError("ratio has to be greater than zero")
     if int(nb_levels) != float(nb_levels):
-        raise Exception("The number of level has to be integer")
+        raise ValueError("The number of levels has to be an integer")
+    nb_levels = int(nb_levels)
+    if nb_levels < 0:
+        raise ValueError("The number of levels has to be non-negative")
 
-    # Compute constants
-    c_d = sqrt(1.0 + ratio ** 2)
-    # Normalized length 1
+    c_d = sqrt(1.0 + ratio**2)
+    # Normalized lengths of the two children
     c_1 = 1.0 / c_d
-    # Normalized length 2
     c_2 = ratio / c_d
     # Translation pattern
     tr_pat = np.array(
-        [[0.0, 1.0 / (1.0 + ratio ** 2)], [1.0, 1.0 + ratio / (1.0 + ratio ** 2)]]
+        [[0.0, 1.0 / (1.0 + ratio**2)], [1.0, 1.0 + ratio / (1.0 + ratio**2)]]
     )
-    # Defines the first rotation angle
+    # Rotation angles of the two children
     alpha1 = atan2(ratio, 1.0)
-    # Defines the second rotation angle
     alpha2 = alpha1 - pi / 2.0
-    # Number of elements (square)
-    nb_elements = 2 ** (nb_levels + 1) - 1
-    # Matrice containing the tree
-    pt_arrray = np.zeros((nb_elements, 5))
-    # Initialization of the tree
-    pt_arrray[0, :] = [0.0, -1.0, 0.0, 1.0, 1.0]
 
-    # Compute the level of each square contained in the resulting matrix
-    offset = 0
-    for i in range(nb_levels + 1):
-        tmp = 2 ** i
-        pt_arrray[offset : offset + tmp, 4] = i
-        offset += tmp
+    nb_elements = 2 ** (nb_levels + 1) - 1
+    pt_array = np.zeros((nb_elements, 5))
+    pt_array[0, :4] = [0.0, -1.0, 0.0, 1.0]
+
+    # Level of each square: row i belongs to level floor(log2(i + 1))
+    for level in range(nb_levels + 1):
+        pt_array[2**level - 1 : 2 ** (level + 1) - 1, 4] = level
 
     def mat_rot(angle_rad: float) -> np.ndarray:
-        c_a = np.cos(angle_rad)
-        s_a = np.sin(angle_rad)
+        c_a, s_a = np.cos(angle_rad), np.sin(angle_rad)
         return np.array([[c_a, -s_a], [s_a, c_a]])
 
-    # Compute the position and size of each square wrt its parent
+    # Position and size of each square with respect to its parent
     for i in range(1, nb_elements, 2):
-        j = (i + 1) // 2 - 1
-        t_m = pt_arrray[j, 3] * mat_rot(pt_arrray[j, 2]) @ tr_pat
-        t_x = t_m[0, :] + pt_arrray[j, 0]
-        t_y = t_m[1, :] + pt_arrray[j, 1]
-        theta1 = (pt_arrray[j, 2] + alpha1) % (2.0 * pi)
-        theta2 = (pt_arrray[j, 2] + alpha2) % (2.0 * pi)
-        pt_arrray[i, 0:4] = [t_x[0], t_y[0], theta1, pt_arrray[j, 3] * c_1]
-        pt_arrray[i + 1, 0:4] = [t_x[1], t_y[1], theta2, pt_arrray[j, 3] * c_2]
-    return pt_arrray
+        x_p, y_p, theta_p, size_p, _ = pt_array[(i - 1) // 2]
+        t_m = size_p * mat_rot(theta_p) @ tr_pat
+        t_x = t_m[0, :] + x_p
+        t_y = t_m[1, :] + y_p
+        theta1 = (theta_p + alpha1) % (2.0 * pi)
+        theta2 = (theta_p + alpha2) % (2.0 * pi)
+        pt_array[i, :4] = [t_x[0], t_y[0], theta1, size_p * c_1]
+        pt_array[i + 1, :4] = [t_x[1], t_y[1], theta2, size_p * c_2]
+    return pt_array
 
 
-def _svg_write_metadata(write):
-    write("\t<title>Pythagoras tree</title>\n")
-    write("\t<metadata>\n")
-    write("\t\t<rdf:RDF>\n")
-    write("\t\t\t<cc:Work\n")
-    write('\t\t\t\trdf:about="">\n')
-    write("\t\t\t\t<dc:format>image/svg+xml</dc:format>\n")
-    write("\t\t\t\t<dc:type\n")
-    write("\t\t\t\t\trdf:resource=" + '"http://purl.org/dc/dcmitype/StillImage"/>\n')
-    write("\t\t\t\t<dc:title>Pythagoras tree</dc:title>\n")
-    write("\t\t\t\t<dc:creator>\n")
-    write("\t\t\t\t\t<cc:Agent>\n")
-    write("\t\t\t\t\t\t<dc:title>Guillaume Jacquenot</dc:title>\n")
-    write("\t\t\t\t\t</cc:Agent>\n")
-    write("\t\t\t\t</dc:creator>\n")
-    write("\t\t\t\t<cc:license\n")
-    write(
-        "\t\t\t\t\t\trdf:resource="
-        + '"http://creativecommons.org/licenses/by-nc-sa/3.0/"/>\n'
+def _bounds(pt_array: np.ndarray) -> tuple[float, float, float, float]:
+    """Return a bounding box ``(min_x, max_x, min_y, max_y)`` of the tree."""
+    margin = pt_array[-1, 3] + 0.1
+    diag = sqrt(2) * pt_array[:, 3]
+    return (
+        float(np.min(pt_array[:, 0] - diag) - margin),
+        float(np.max(pt_array[:, 0] + diag) + margin),
+        float(np.min(pt_array[:, 1]) - margin),
+        float(np.max(pt_array[:, 1] + diag) + margin),
     )
-    write("\t\t\t</cc:Work>\n")
-    write("\t\t\t<cc:License\n")
-    write(
-        "\t\t\t\trdf:about=" + '"http://creativecommons.org/licenses/by-nc-sa/3.0/">\n'
-    )
-    write("\t\t\t\t<cc:permits\n")
-    write(
-        "\t\t\t\t\trdf:resource=" + '"http://creativecommons.org/ns#Reproduction"/>\n'
-    )
-    write("\t\t\t\t<cc:permits\n")
-    write(
-        "\t\t\t\t\trdf:resource=" + '"http://creativecommons.org/ns#Reproduction"/>\n'
-    )
-    write("\t\t\t\t<cc:permits\n")
-    write(
-        "\t\t\t\t\trdf:resource=" + '"http://creativecommons.org/ns#Distribution"/>\n'
-    )
-    write("\t\t\t\t<cc:requires\n")
-    write("\t\t\t\t\trdf:resource=" + '"http://creativecommons.org/ns#Notice"/>\n')
-    write("\t\t\t\t<cc:requires\n")
-    write("\t\t\t\t\trdf:resource=" + '"http://creativecommons.org/ns#Attribution"/>\n')
-    write("\t\t\t\t<cc:prohibits\n")
-    write(
-        "\t\t\t\t\trdf:resource=" + '"http://creativecommons.org/ns#CommercialUse"/>\n'
-    )
-    write("\t\t\t\t<cc:permits\n")
-    write(
-        "\t\t\t\t\trdf:resource="
-        + '"http://creativecommons.org/ns#DerivativeWorks"/>\n'
-    )
-    write("\t\t\t\t<cc:requires\n")
-    write("\t\t\t\t\trdf:resource=" + '"http://creativecommons.org/ns#ShareAlike"/>\n')
-    write("\t\t\t</cc:License>\n")
-    write("\t\t</rdf:RDF>\n")
-    write("\t</metadata>\n")
+
+
+def _get_colormap(colormap_name: str) -> Colormap:
+    return mpl.colormaps[colormap_name]
+
+
+def default_filename(
+    ratio: float, nb_levels: int, colormap_name: str, extension: str
+) -> str:
+    """Return the default file name of an image of the tree."""
+    ratio_str = str(ratio).replace(".", "_")
+    return f"Pythagoras_tree_{ratio_str}__{nb_levels}__{colormap_name}.{extension}"
+
+
+_SVG_METADATA = """\
+\t<title>Pythagoras tree</title>
+\t<metadata>
+\t\t<rdf:RDF>
+\t\t\t<cc:Work
+\t\t\t\trdf:about="">
+\t\t\t\t<dc:format>image/svg+xml</dc:format>
+\t\t\t\t<dc:type
+\t\t\t\t\trdf:resource="http://purl.org/dc/dcmitype/StillImage"/>
+\t\t\t\t<dc:title>Pythagoras tree</dc:title>
+\t\t\t\t<dc:creator>
+\t\t\t\t\t<cc:Agent>
+\t\t\t\t\t\t<dc:title>Guillaume Jacquenot</dc:title>
+\t\t\t\t\t</cc:Agent>
+\t\t\t\t</dc:creator>
+\t\t\t\t<cc:license
+\t\t\t\t\t\trdf:resource="http://creativecommons.org/licenses/by-nc-sa/3.0/"/>
+\t\t\t</cc:Work>
+\t\t\t<cc:License
+\t\t\t\trdf:about="http://creativecommons.org/licenses/by-nc-sa/3.0/">
+\t\t\t\t<cc:permits
+\t\t\t\t\trdf:resource="http://creativecommons.org/ns#Reproduction"/>
+\t\t\t\t<cc:permits
+\t\t\t\t\trdf:resource="http://creativecommons.org/ns#Distribution"/>
+\t\t\t\t<cc:requires
+\t\t\t\t\trdf:resource="http://creativecommons.org/ns#Notice"/>
+\t\t\t\t<cc:requires
+\t\t\t\t\trdf:resource="http://creativecommons.org/ns#Attribution"/>
+\t\t\t\t<cc:prohibits
+\t\t\t\t\trdf:resource="http://creativecommons.org/ns#CommercialUse"/>
+\t\t\t\t<cc:permits
+\t\t\t\t\trdf:resource="http://creativecommons.org/ns#DerivativeWorks"/>
+\t\t\t\t<cc:requires
+\t\t\t\t\trdf:resource="http://creativecommons.org/ns#ShareAlike"/>
+\t\t\t</cc:License>
+\t\t</rdf:RDF>
+\t</metadata>
+"""
+
+
+def _svg_write_metadata(write: Callable[[str], object]) -> None:
+    write(_SVG_METADATA)
 
 
 def pythagor_tree_write2svg(
@@ -155,48 +194,34 @@ def pythagor_tree_write2svg(
     ratio: float = 0.8,
     nb_levels: int = 12,
     colormap_name: str = "summer",
-):
-    """
-    A svg file giving a vectorial display of the tree. The name of
-    file is generated from the parameter m, n, colormap. The file is
-    stored in the current folder.
-    """
-    # pylint: disable=too-many-locals
-    display_metadata = True
+    output_filename: str | Path | None = None,
+    display_metadata: bool = True,
+) -> Path:
+    """Write a vectorial (SVG) image of the tree.
 
-    nb_elements = pt_array.shape[0]
-    length_offset = pt_array[nb_elements - 1, 3] + 0.1
-    min_x = np.min(pt_array[:, 0] - sqrt(2) * pt_array[:, 3]) - length_offset
-    max_x = np.max(pt_array[:, 0] + sqrt(2) * pt_array[:, 3]) + length_offset
-    min_y = np.min(pt_array[:, 1]) - length_offset
-    max_y = np.max(pt_array[:, 1] + sqrt(2) * pt_array[:, 3]) + length_offset
+    When ``output_filename`` is not given, the file name is generated from
+    ``ratio``, ``nb_levels`` and ``colormap_name`` and the file is written
+    in the current folder.
 
-    # Compute the color of tree
-    colormap = cm.get_cmap(colormap_name)
-    nb_pixels = 100
+    Returns:
+        The path of the written file.
+    """
+    nb_pixels = _SVG_PIXELS_PER_UNIT
+    min_x, max_x, min_y, max_y = _bounds(pt_array)
+    colormap = _get_colormap(colormap_name)
     fig_w = ceil(nb_pixels * (max_x - min_x))
     fig_h = ceil(nb_pixels * (max_y - min_y))
-    filename = (
-        "Pythagoras_tree_"
-        + str(ratio).replace(".", "_")
-        + "__"
-        + str(nb_levels)
-        + "__"
-        + colormap_name
-        + ".svg"
-    )
-    with open(filename, "wt", encoding="utf-8") as fid:
+    if output_filename is None:
+        output_filename = default_filename(ratio, nb_levels, colormap_name, "svg")
+    path = Path(output_filename)
+
+    with path.open("w", encoding="utf-8") as fid:
         write = fid.write
         write('<?xml version="1.0" encoding="UTF-8" standalone="no"?>\n')
         if not display_metadata:
             write('<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN"\n')
             write('  "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">\n')
-        write('<svg width="{0}" height="{1}" version="1.1"\n'.format(fig_w, fig_h))
-        # w(['<svg width="12cm" height="4cm" version="1.1"\n']); % Wfig,
-
-        # w(['<svg width="15cm" height="10cm" '...
-        #              'viewBox="0 0 %d %d" version="1.1"\n'],...
-        #              Wfig,Hfig);
+        write(f'<svg width="{fig_w}" height="{fig_h}" version="1.1"\n')
         if display_metadata:
             write('\txmlns:dc="http://purl.org/dc/elements/1.1/"\n')
             write('\txmlns:cc="http://creativecommons.org/ns#"\n')
@@ -204,168 +229,177 @@ def pythagor_tree_write2svg(
         write('\txmlns:svg="http://www.w3.org/2000/svg"\n')
         write('\txmlns="http://www.w3.org/2000/svg"\n')
         write('\txmlns:xlink="http://www.w3.org/1999/xlink">\n')
-
         if display_metadata:
             _svg_write_metadata(write)
         write("\t<defs>\n")
-        write('\t\t<rect width="{0}" height="{0}" \n'.format(nb_pixels))
+        write(f'\t\t<rect width="{nb_pixels}" height="{nb_pixels}" \n')
         write('\t\t\tx="0" y="0"\n')
         write('\t\t\tstyle="fill-opacity:1;stroke:#00d900;stroke-opacity:1"\n')
         write('\t\t\tid="squa"\n')
         write("\t\t/>\n")
         write("\t</defs>\n")
         write(
-            '\t<g transform="translate({0} {1}) rotate(180) " >\n'.format(
-                round(nb_pixels * max_x), round(nb_pixels * max_y)
-            )
+            f'\t<g transform="translate({round(nb_pixels * max_x)} '
+            f'{round(nb_pixels * max_y)}) rotate(180) " >\n'
         )
-        for i in range(nb_levels + 1):
-            write(
-                '\t\t<g style="fill:{0};" >\n'.format(
-                    matplotlib.colors.rgb2hex(
-                        colormap(1.0 - float(i) / (nb_levels + 1))
-                    )
-                )
-            )
-            offset = 2 ** i - 1
-            for j in range(2 ** i):
-                k = j + offset
+        for level in range(nb_levels + 1):
+            color = rgb2hex(colormap(1.0 - level / (nb_levels + 1)))
+            write(f'\t\t<g style="fill:{color};" >\n')
+            for k in range(2**level - 1, 2 ** (level + 1) - 1):
+                x_k, y_k, theta_k, size_k, _ = pt_array[k]
                 write(
-                    (
-                        '\t\t\t<use xlink:href="#squa" '
-                        + 'transform="translate({0:+010.5f} {1:+010.5f}) '
-                        + 'rotate({2:3.1f}) scale({3:8.6f})" />\n'
-                    ).format(
-                        nb_pixels * pt_array[k, 0],
-                        nb_pixels * pt_array[k, 1],
-                        pt_array[k, 2] * 180 / pi,
-                        pt_array[k, 3],
-                    )
+                    '\t\t\t<use xlink:href="#squa" '
+                    f'transform="translate({nb_pixels * x_k:+010.5f} '
+                    f"{nb_pixels * y_k:+010.5f}) "
+                    f'rotate({theta_k * 180 / pi:3.1f}) scale({size_k:8.6f})" />\n'
                 )
             write("\t\t</g>\n")
         write("\t</g>\n")
         write("</svg>\n")
+    return path
 
 
 def pythagor_tree_plot(
-    pt_array: np.ndarray, colormap_name: str = "summer", output_filename: str = "lm.png"
-):
-    """Plot a Pythagoras tree for a PNG format"""
-    colormap = cm.get_cmap(colormap_name)
-    fig, axis = plt.subplots()
-    for i in range(pt_array.shape[0]):
-        c_x = pt_array[i, 0]
-        c_y = pt_array[i, 1]
-        theta = pt_array[i, 2] * 180.0 / pi
-        s_i = pt_array[i, 3]
-        rect = patches.Rectangle(
-            [c_x, c_y],
-            s_i,
-            s_i,
-            angle=theta,
-            ec="none",
-            color=colormap(1.0 - i / (pt_array[-1, 4] + 1)),
+    pt_array: np.ndarray,
+    colormap_name: str = "summer",
+    output_filename: str | Path = "lm.png",
+    dpi: int = 300,
+) -> Path:
+    """Write a raster (PNG) image of the tree with matplotlib.
+
+    Returns:
+        The path of the written file.
+    """
+    colormap = _get_colormap(colormap_name)
+    nb_levels = pt_array[-1, 4]
+    fig = Figure()
+    axis = fig.subplots()
+    for x_i, y_i, theta_i, size_i, level_i in pt_array:
+        axis.add_patch(
+            Rectangle(
+                (x_i, y_i),
+                size_i,
+                size_i,
+                angle=theta_i * 180.0 / pi,
+                edgecolor="none",
+                facecolor=colormap(1.0 - level_i / (nb_levels + 1)),
+            )
         )
-        axis.add_patch(rect)
-    plt.xlim([-4, 4])
-    plt.ylim([-1.5, 3.5])
-    # plt.gca().relim()
-    plt.gca().set_aspect("equal", adjustable="box")
-    plt.axis("off")
-    fig.savefig(output_filename, bbox_inches="tight", dpi=300)
+    min_x, max_x, min_y, max_y = _bounds(pt_array)
+    axis.set_xlim(min_x, max_x)
+    axis.set_ylim(min_y, max_y)
+    axis.set_aspect("equal", adjustable="box")
+    axis.axis("off")
+    path = Path(output_filename)
+    fig.savefig(path, bbox_inches="tight", dpi=dpi)
+    return path
 
 
-def get_list_of_colormaps() -> List[str]:
-    """Return the list of avalaible colors"""
-    return [
-        "autumn",
-        "bone",
-        "colorcube",
-        "cool",
-        "copper",
-        "flag",
-        "gray",
-        "hot",
-        "hsv",
-        "jet",
-        "lines",
-        "pink",
-        "prism",
-        "spring",
-        "summer",
-        "white",
-        "winter",
-    ]
+def get_list_of_colormaps() -> list[str]:
+    """Return the list of available colormaps."""
+    return sorted(mpl.colormaps)
 
 
 def is_colormap(cmap: str) -> bool:
-    """This function returns True if 'cmap' is a valid colormap"""
-    return cmap in get_list_of_colormaps()
+    """Return True if ``cmap`` is a valid colormap name."""
+    return cmap in mpl.colormaps
 
 
-def main():
-    """Main entrypoint"""
+def _colormap_type(value: str) -> str:
+    if not is_colormap(value):
+        raise argparse.ArgumentTypeError(
+            f"invalid colormap {value!r}; suggested values are: "
+            + ", ".join(SUGGESTED_COLORMAPS)
+        )
+    return value
+
+
+def _positive_float(value: str) -> float:
+    number = float(value)
+    if number <= 0:
+        raise argparse.ArgumentTypeError(f"{value} is not strictly positive")
+    return number
+
+
+def _non_negative_int(value: str) -> int:
+    number = int(value)
+    if number < 0:
+        raise argparse.ArgumentTypeError(f"{value} is negative")
+    return number
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """Return the command line parser."""
     parser = argparse.ArgumentParser(
-        description="This script creates a SVG image of a Pythagoras tree, a"
-        + " plane fractal constructed from squares."
+        description="This script creates a SVG image of a Pythagoras tree, "
+        "a plane fractal constructed from squares."
     )
     parser.add_argument(
         "-r",
         "--ratio",
-        type=float,
+        type=_positive_float,
         default=1.0,
-        help="r ( r > 0 ) is the relative length of one of the side "
-        + "right-angled triangle. "
-        + "The second side of the right-angle is taken to be one. "
-        + "To have a symmetric tree, r has to be 1.",
+        help="r (r > 0) is the relative length of one of the sides of the "
+        "right-angled triangle. The second side of the right angle is taken "
+        "to be one. To have a symmetric tree, r has to be 1.",
     )
     parser.add_argument(
         "-l",
         "--level",
-        type=int,
+        type=_non_negative_int,
         default=10,
-        help="n is the level of recursion. The number of elements of "
-        + "tree is equal to 2**(n+1)-1. A reasonable number for n "
-        + "is 10.",
+        help="n is the level of recursion. The number of elements of the "
+        "tree is equal to 2**(n+1)-1. A reasonable number for n is 10.",
     )
     parser.add_argument(
         "-p",
         "--plot",
         action="store_true",
-        help="Option used to display the tree as a PNG image with matplotlib",
+        help="Also export the tree as a PNG image with matplotlib.",
     )
     parser.add_argument(
         "-c",
         "--colormap",
-        type=str,
+        type=_colormap_type,
         default="summer",
-        help="Matplotlib colormap used to generate color of the different "
-        + "levels of the tree. "
-        + "Possible values are {0}".format(" ".join(get_list_of_colormaps())),
+        help="Matplotlib colormap used to color the different levels of the "
+        "tree. Any matplotlib colormap is accepted, e.g. "
+        + " ".join(SUGGESTED_COLORMAPS),
     )
-    args = parser.parse_args()
+    parser.add_argument(
+        "-o",
+        "--output-dir",
+        type=Path,
+        default=Path(),
+        help="Folder where the images are written (default: current folder).",
+    )
+    return parser
 
-    # Create a matrix containing the informations representing the tree
-    # Each row represents a single square
+
+def main(argv: Sequence[str] | None = None) -> None:
+    """Command line entry point."""
+    args = build_parser().parse_args(argv)
+    args.output_dir.mkdir(parents=True, exist_ok=True)
+
+    # Each row of the array represents a single square of the tree
     pt_array = pythagoras_tree(ratio=args.ratio, nb_levels=args.level)
 
     if args.plot:
-        # Display the tree
-        filename = (
-            "Pythagoras_tree_"
-            + str(args.ratio).replace(".", "_")
-            + "__"
-            + str(args.level)
-            + "__"
-            + args.colormap
-            + ".png"
-        )
         pythagor_tree_plot(
-            pt_array, colormap_name=args.colormap, output_filename=filename
+            pt_array,
+            colormap_name=args.colormap,
+            output_filename=args.output_dir
+            / default_filename(args.ratio, args.level, args.colormap, "png"),
         )
 
-    # Write results to an SVG file
-    pythagor_tree_write2svg(pt_array, args.ratio, args.level, args.colormap)
+    pythagor_tree_write2svg(
+        pt_array,
+        args.ratio,
+        args.level,
+        args.colormap,
+        output_filename=args.output_dir
+        / default_filename(args.ratio, args.level, args.colormap, "svg"),
+    )
 
 
 if __name__ == "__main__":
